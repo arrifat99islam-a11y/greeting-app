@@ -2,7 +2,9 @@ package app.jannat.rtc
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -59,6 +61,7 @@ class HostEngine(
     // ---- sources / tracks (survive peer connection rebuilds) ----
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
+    private var micProcessed = true
     var micLive = false
         private set
 
@@ -75,6 +78,8 @@ class HostEngine(
     private var screenHelper: SurfaceTextureHelper? = null
     private var screenSource: VideoSource? = null
     private var screenTrack: VideoTrack? = null
+    private var screenGeneration = 0
+    private var contentSize: Pair<Int, Int>? = null
     var screenCapturing = false
         private set
     var screenSending = false
@@ -232,6 +237,11 @@ class HostEngine(
     // ------------------------------------------------------------------ tracks
 
     private fun attachTracks() {
+        val systemAudio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            pc != null && micLive && screenSending && screenCapturing
+        // Noise suppression and friends would mangle music, so they are off while mixing.
+        if (micLive && micProcessed == systemAudio) buildMic(processed = !systemAudio)
+        syncSystemAudio(systemAudio)
         setTrack(audioTx?.sender, if (micLive) audioTrack else null, 64_000)
         setTrack(cameraTx?.sender, if (cameraLive) cameraTrack else null, 1_500_000)
         setTrack(screenTx?.sender, if (screenSending && screenCapturing) screenTrack else null, 2_500_000)
@@ -249,17 +259,36 @@ class HostEngine(
         }
     }
 
+    // ---- system (playback) audio ----
+
+    private fun syncSystemAudio(wanted: Boolean) {
+        val projection = screenCapturer?.mediaProjection
+        if (wanted && projection != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            SystemAudioMixer.start(projection, context.getSystemService(AudioManager::class.java))
+        } else {
+            SystemAudioMixer.stop()
+        }
+    }
+
     // ---- microphone ----
 
+    /** (Re)creates the mic track. Swapping it on the sender needs no renegotiation. */
+    private fun buildMic(processed: Boolean) {
+        val oldTrack = audioTrack
+        val oldSource = audioSource
+        val constraints = MediaConstraints()
+        listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl", "googHighpassFilter")
+            .forEach { constraints.mandatory.add(MediaConstraints.KeyValuePair(it, processed.toString())) }
+        audioSource = rtc.factory.createAudioSource(constraints)
+        audioTrack = rtc.factory.createAudioTrack("jannat-mic-track", audioSource)
+        micProcessed = processed
+        setTrack(audioTx?.sender, if (micLive) audioTrack else null, 64_000)
+        runCatching { oldTrack?.dispose() }
+        runCatching { oldSource?.dispose() }
+    }
+
     fun startMic() {
-        if (audioTrack == null) {
-            val constraints = MediaConstraints().apply {
-                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            }
-            audioSource = rtc.factory.createAudioSource(constraints)
-            audioTrack = rtc.factory.createAudioTrack("jannat-mic-track", audioSource)
-        }
+        if (audioTrack == null) buildMic(processed = true)
         audioTrack?.setEnabled(true)
         micLive = true
         attachTracks()
@@ -360,24 +389,36 @@ class HostEngine(
 
     /** Must be called only after the service entered the mediaProjection foreground type. */
     fun startScreen(permissionData: Intent): Boolean {
-        stopScreen()
+        // Silent: a "screen stopped" event here would drop the FGS type we are about to need.
+        releaseScreen()
+        val generation = ++screenGeneration
         return try {
             val capturer = ScreenCapturerAndroid(
                 permissionData,
                 object : MediaProjection.Callback() {
                     override fun onStop() {
-                        main.post { stopScreen() }
+                        main.post { if (generation == screenGeneration) stopScreen() }
+                    }
+
+                    // Android 14+: size of the shared app or display, including rotations.
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        main.post {
+                            if (generation != screenGeneration) return@post
+                            contentSize = width to height
+                            onConfigurationChanged()
+                        }
                     }
                 },
             )
+            // Assigned before starting so that a failed start is still fully cleaned up.
+            screenCapturer = capturer
             val helper = SurfaceTextureHelper.create("JannatScreen", rtc.eglBase.eglBaseContext)
+            screenHelper = helper
             val source = rtc.factory.createVideoSource(true)
+            screenSource = source
             capturer.initialize(helper, context, source.capturerObserver)
             val (w, h) = screenSize()
             capturer.startCapture(w, h, 15)
-            screenCapturer = capturer
-            screenHelper = helper
-            screenSource = source
             screenTrack = rtc.factory.createVideoTrack("jannat-screen-track", source)
             screenCapturing = true
             attachTracks()
@@ -385,7 +426,7 @@ class HostEngine(
             true
         } catch (e: Exception) {
             Log.w(TAG, "startScreen failed: ${e.message}")
-            stopScreen()
+            releaseScreen()
             false
         }
     }
@@ -402,8 +443,15 @@ class HostEngine(
         runCatching { capturer.changeCaptureFormat(w, h, 15) }
     }
 
+    /** Ends the MediaProjection itself; the next share needs a new consent. */
     fun stopScreen() {
         val was = screenCapturing
+        releaseScreen()
+        if (was) listener.onMediaChanged()
+    }
+
+    private fun releaseScreen() {
+        screenGeneration++
         screenCapturing = false
         screenSending = false
         attachTracks()
@@ -416,27 +464,35 @@ class HostEngine(
         screenSource = null
         runCatching { screenHelper?.dispose() }
         screenHelper = null
-        if (was) listener.onMediaChanged()
+        contentSize = null
     }
 
     private fun screenSize(): Pair<Int, Int> {
-        val bounds = context.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
-        val longSide = maxOf(bounds.width(), bounds.height()).toFloat()
+        val (rawW, rawH) = contentSize ?: context.getSystemService(WindowManager::class.java)
+            .currentWindowMetrics.bounds.let { it.width() to it.height() }
+        val longSide = maxOf(rawW, rawH).toFloat()
         val scale = if (longSide > 1280f) 1280f / longSide else 1f
-        val w = ((bounds.width() * scale).toInt() / 2) * 2
-        val h = ((bounds.height() * scale).toInt() / 2) * 2
+        val w = ((rawW * scale).toInt() / 2) * 2
+        val h = ((rawH * scale).toInt() / 2) * 2
         return w.coerceAtLeast(2) to h.coerceAtLeast(2)
     }
 
-    /** Stops every outbound feed and the peer connection (viewer left / session ended). */
-    fun releaseAll() {
+    /** Viewer left: stop sending, mic and camera, but keep the screen projection alive. */
+    fun releasePeer() {
         closePeer()
+        screenSending = false
+        SystemAudioMixer.stop()
         stopCamera()
-        stopScreen()
         micLive = false
         runCatching { audioTrack?.dispose() }
         audioTrack = null
         runCatching { audioSource?.dispose() }
         audioSource = null
+    }
+
+    /** Stops everything, including the projection (session ended or replaced). */
+    fun releaseAll() {
+        releasePeer()
+        stopScreen()
     }
 }

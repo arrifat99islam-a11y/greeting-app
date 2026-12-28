@@ -39,6 +39,7 @@ import org.json.JSONObject
 private const val TAG = "HostService"
 private const val CHANNEL_ID = "jannat_host"
 private const val NOTIFICATION_ID = 4242
+private const val PROJECTION_IDLE_TIMEOUT_MS = 10 * 60_000L
 
 /**
  * Owns the whole Host session so it survives the Activity being minimized or destroyed:
@@ -60,6 +61,7 @@ class HostService : Service(), HostEngine.Listener {
     private var currentTypes = 0
     private var projectionRequested = false
     private var unlockJob: Job? = null
+    private var projectionIdleJob: Job? = null
     private val sessionJobs = mutableListOf<Job>()
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -93,6 +95,10 @@ class HostService : Service(), HostEngine.Listener {
             client?.retryNow()
             return START_STICKY
         }
+        if (action == ACTION_STOP_SCREEN) {
+            engine.stopScreen()
+            return START_STICKY
+        }
 
         when (action) {
             ACTION_PROJECTION -> {
@@ -101,8 +107,10 @@ class HostService : Service(), HostEngine.Listener {
                 val types = promote(projection = true)
                 if (FgsTypes.has(types, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) && data != null) {
                     beginSession()
-                    val ok = engine.startScreen(data)
-                    if (!ok) projectionRequested = false
+                    if (!engine.startScreen(data)) {
+                        projectionRequested = false
+                        promote(projection = false)
+                    }
                 } else {
                     projectionRequested = false
                     HostHub.update { it.copy(fgsLimited = true) }
@@ -158,6 +166,14 @@ class HostService : Service(), HostEngine.Listener {
         }
     }
 
+    /**
+     * For internal state changes only (not onStartCommand, which must always call
+     * startForeground). Skipping no-op promotions avoids needless background refusals.
+     */
+    private fun repromote(projection: Boolean) {
+        if (FgsTypes.compute(this, projection) != currentTypes) promote(projection) else refreshNotification()
+    }
+
     private fun createChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -184,13 +200,21 @@ class HostService : Service(), HostEngine.Listener {
             if (s.screenLive) add("screen")
             if (s.micLive) add("microphone")
         }
+        val standby = s.screenGranted && !s.screenLive
         val text = when {
-            live.isNotEmpty() -> "LIVE · sharing ${live.joinToString(", ")}"
+            live.isNotEmpty() ->
+                "LIVE · sharing ${live.joinToString(", ")}" + if (standby) " · screen on standby" else ""
+            standby -> "Screen capture on standby · not sending"
             s.phase == HostPhase.Locked -> "Paired · waiting for permissions"
             s.phase == HostPhase.Failed -> "Pairing failed · retrying"
             s.phase == HostPhase.Waiting -> "Code ${Codes.pretty(s.code)} · waiting for a viewer"
             else -> "Connecting…"
         }
+        val stopScreen = PendingIntent.getService(
+            this, 2,
+            Intent(this, HostService::class.java).setAction(ACTION_STOP_SCREEN),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_jannat)
             .setContentTitle("Jannat host")
@@ -201,6 +225,7 @@ class HostService : Service(), HostEngine.Listener {
             .setColor(if (live.isNotEmpty()) 0xFFFF7B7B.toInt() else 0xFF10E58A.toInt())
             .setContentIntent(open)
             .addAction(0, "End session", end)
+            .apply { if (s.screenGranted) addAction(0, "Stop screen", stopScreen) }
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
@@ -329,29 +354,38 @@ class HostService : Service(), HostEngine.Listener {
         unlockJob?.cancel()
         unlockJob = null
         locked = true
+        projectionIdleJob?.cancel()
+        projectionIdleJob = null
         HostHub.update { it.copy(phase = HostPhase.Locked, message = "", reconnecting = false) }
         // Re-evaluate types now (permissions may have been granted before the viewer arrived).
-        promote(projection = engine.screenCapturing)
+        repromote(projection = engine.screenCapturing)
         startMicIfPossible()
         refreshMedia()
     }
 
-    /** Viewer said bye (or vanished): stop publishing everything and go back to waiting. */
+    /** Viewer said bye (or vanished): stop publishing; the projection stays up for a while. */
     private fun viewerLeft() {
         unlockJob?.cancel()
         unlockJob = null
         locked = false
-        engine.releaseAll()
-        projectionRequested = false
-        promote(projection = false)
+        engine.releasePeer()
         HostHub.update {
             it.copy(
                 phase = HostPhase.Waiting,
-                screenGranted = false, screenLive = false,
+                screenGranted = engine.screenCapturing, screenLive = false,
                 cameraLive = false, micLive = false,
             )
         }
-        refreshNotification()
+        repromote(projection = engine.screenCapturing)
+        projectionIdleJob?.cancel()
+        projectionIdleJob = if (engine.screenCapturing) {
+            scope.launch {
+                delay(PROJECTION_IDLE_TIMEOUT_MS)
+                engine.stopScreen()
+            }
+        } else {
+            null
+        }
     }
 
     private fun sendStatus() {
@@ -390,7 +424,7 @@ class HostService : Service(), HostEngine.Listener {
             val projectionNow = engine.screenCapturing
             if (projectionNow != projectionRequested) {
                 projectionRequested = projectionNow
-                promote(projection = projectionNow)
+                repromote(projection = projectionNow)
             }
             refreshMedia()
             if (locked) sendStatus()
@@ -455,6 +489,8 @@ class HostService : Service(), HostEngine.Listener {
         locked = false
         unlockJob?.cancel()
         unlockJob = null
+        projectionIdleJob?.cancel()
+        projectionIdleJob = null
         engine.releaseAll()
         projectionRequested = false
         if (old != null) app.appScope.launch { old.close(sendBye = true) }
@@ -469,6 +505,7 @@ class HostService : Service(), HostEngine.Listener {
         cancelSessionJobs()
         locked = false
         unlockJob?.cancel()
+        projectionIdleJob?.cancel()
         prefs.hostCode = null
         prefs.hostActive = false
         engine.releaseAll()
@@ -493,6 +530,7 @@ class HostService : Service(), HostEngine.Listener {
         const val ACTION_END = "app.jannat.action.END"
         const val ACTION_RETRY = "app.jannat.action.RETRY"
         const val ACTION_RESTART = "app.jannat.action.RESTART"
+        const val ACTION_STOP_SCREEN = "app.jannat.action.STOP_SCREEN"
         const val EXTRA_PROJECTION_DATA = "projection_data"
 
         private fun intent(context: Context, action: String) =
