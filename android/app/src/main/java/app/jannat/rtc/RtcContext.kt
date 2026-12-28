@@ -12,6 +12,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import java.nio.ByteBuffer
 import org.webrtc.audio.JavaAudioDeviceModule
 
 /** Process-wide WebRTC factory + shared EGL context (Host publisher and Viewer renderer). */
@@ -24,7 +25,18 @@ class RtcContext(context: Context) {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions(),
         )
-        val audio = JavaAudioDeviceModule.builder(app).createAudioDeviceModule()
+        val audio = JavaAudioDeviceModule.builder(app)
+            .setSamplesReadyCallback { samples ->
+                val buf = ByteBuffer.wrap(samples.data)
+                SystemAudioMixer.mix(
+                    buf,
+                    samples.audioFormat,
+                    samples.channelCount,
+                    samples.sampleRate,
+                    samples.data.size
+                )
+            }
+            .createAudioDeviceModule()
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(audio)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
