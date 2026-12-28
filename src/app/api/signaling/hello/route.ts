@@ -101,6 +101,6 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("signaling/hello failed", error);
-    return json({ ok: false, error: String(error) }, 500);
+    return json({ ok: false, error: "server_error" }, 500);
   }
 }
