@@ -109,15 +109,15 @@ class HostService : Service(), HostEngine.Listener {
                     beginSession()
                     if (engine.startScreen(data)) {
                         projectionRequested = false
-                        HostHub.update { it.copy(fgsLimited = false) }
+                        HostHub.update { it.copy(fgsLimited = false, lastError = null) }
                     } else {
                         projectionRequested = false
                         promote(projection = false)
-                        HostHub.update { it.copy(fgsLimited = true) }
+                        HostHub.update { it.copy(fgsLimited = true, lastError = "startScreen returned false") }
                     }
                 } else {
                     projectionRequested = false
-                    HostHub.update { it.copy(fgsLimited = true) }
+                    HostHub.update { it.copy(fgsLimited = true, lastError = "Missing projection FGS type or data") }
                 }
                 refreshMedia()
             }
@@ -148,10 +148,11 @@ class HostService : Service(), HostEngine.Listener {
         return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, wanted)
             currentTypes = wanted
-            HostHub.update { it.copy(fgsLimited = false) }
+            HostHub.update { it.copy(fgsLimited = false, lastError = null) }
             wanted
         } catch (e: Exception) {
             Log.w(TAG, "startForeground($wanted) refused: ${e.message}; falling back to base type")
+                val err = "FGS projection refused: ${e.javaClass.simpleName}: ${e.message}"
             val base = FgsTypes.base()
             try {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, base)

@@ -39,6 +39,7 @@ data class HostUiState(
     val cameraFront: Boolean = true,
     val micLive: Boolean = false,
     val fgsLimited: Boolean = false,
+    val lastError: String? = null,
 )
 
 object HostHub {
