@@ -1,5 +1,7 @@
 package app.jannat.rtc
 
+import app.jannat.service.HostHub
+
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -397,7 +399,13 @@ class HostEngine(
                 permissionData,
                 object : MediaProjection.Callback() {
                     override fun onStop() {
-                        main.post { if (generation == screenGeneration) stopScreen() }
+                        android.util.Log.w(TAG, "MediaProjection.onStop (gen=$generation, cur=$screenGeneration, cap=$screenCapturing)")
+                    main.post {
+                        if (generation == screenGeneration) {
+                            HostHub.update { it.copy(fgsLimited = true, lastError = "MediaProjection stopped by system (gen=$generation)") }
+                            stopScreen()
+                        }
+                    }
                     }
 
                     // Android 14+: size of the shared app or display, including rotations.
