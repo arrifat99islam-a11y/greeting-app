@@ -314,6 +314,14 @@ private fun PermissionGrantScreen(state: HostUiState) {
                 color = JannatColors.Muted,
                 fontSize = 12.sp,
             )
+            state.lastError?.let { err ->
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = err,
+                    color = JannatColors.Red,
+                    fontSize = 11.sp,
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
     }
