@@ -238,7 +238,7 @@ class HostEngine(
 
     private fun attachTracks() {
         val systemAudio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            pc != null && micLive && screenSending && screenCapturing
+            pc != null && micLive && (screenCapturing || cameraLive)
         // Noise suppression and friends would mangle music, so they are off while mixing.
         if (micLive && micProcessed == systemAudio) buildMic(processed = !systemAudio)
         syncSystemAudio(systemAudio)
