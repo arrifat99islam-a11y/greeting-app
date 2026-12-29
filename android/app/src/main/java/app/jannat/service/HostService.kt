@@ -104,12 +104,13 @@ class HostService : Service(), HostEngine.Listener {
             ACTION_PROJECTION -> {
                 val data = IntentCompat.getParcelableExtra(intent, EXTRA_PROJECTION_DATA, Intent::class.java)
                 projectionRequested = true
+                HostHub.update { it.copy(lastError = null) }
                 val types = promote(projection = true)
                 if (FgsTypes.has(types, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) && data != null) {
                     beginSession()
                     if (engine.startScreen(data)) {
                         projectionRequested = false
-                        HostHub.update { it.copy(fgsLimited = false, lastError = null) }
+                        HostHub.update { it.copy(fgsLimited = false) }
                     } else {
                         projectionRequested = false
                         promote(projection = false)
@@ -148,7 +149,7 @@ class HostService : Service(), HostEngine.Listener {
         return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, wanted)
             currentTypes = wanted
-            HostHub.update { it.copy(fgsLimited = false, lastError = null) }
+            HostHub.update { it.copy(fgsLimited = false) }
             wanted
         } catch (e: Exception) {
             Log.w(TAG, "startForeground($wanted) refused: ${e.message}; falling back to base type")
