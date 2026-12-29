@@ -107,9 +107,13 @@ class HostService : Service(), HostEngine.Listener {
                 val types = promote(projection = true)
                 if (FgsTypes.has(types, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) && data != null) {
                     beginSession()
-                    if (!engine.startScreen(data)) {
+                    if (engine.startScreen(data)) {
+                        projectionRequested = false
+                        HostHub.update { it.copy(fgsLimited = false) }
+                    } else {
                         projectionRequested = false
                         promote(projection = false)
+                        HostHub.update { it.copy(fgsLimited = true) }
                     }
                 } else {
                     projectionRequested = false
