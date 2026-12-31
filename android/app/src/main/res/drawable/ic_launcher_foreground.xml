@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- crescent -->
+    <path
+        android:fillColor="#FF10E58A"
+        android:pathData="M60,28 A26,26 0 1,0 60,80 A20,20 0 1,1 60,28 Z" />
+    <!-- star -->
+    <path
+        android:fillColor="#FF10E58A"
+        android:pathData="M70,44 L72.4,50.2 L79,50.6 L73.9,54.8 L75.6,61.2 L70,57.6 L64.4,61.2 L66.1,54.8 L61,50.6 L67.6,50.2 Z" />
+</vector>

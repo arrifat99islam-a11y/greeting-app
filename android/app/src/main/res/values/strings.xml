@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Jannat</string>
+    <string name="notif_channel_host">Jannat host session</string>
+    <string name="notif_channel_host_desc">Shown while this phone is hosting a paired Jannat session.</string>
+</resources>
